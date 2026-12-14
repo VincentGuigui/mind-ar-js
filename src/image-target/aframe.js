@@ -70,6 +70,27 @@ AFRAME.registerSystem('mindar-image-system', {
     this.controller.dispose();
   },
 
+  // switch to new targets without restarting the camera: call setup() with the new settings
+  // (e.g. through the mindar-image component's init()), then reload(). The camera stream and
+  // its <video> are kept; the controller is rebuilt and 'arReady' is emitted again.
+  reload: async function() {
+    if (!this.video || !this.controller) {
+      this.start();
+      return;
+    }
+    this.controller.stopProcessVideo();
+    this.controller.dispose();
+    this.controller = null;
+    // anchors of target entities removed from the scene since the last start
+    this.anchorEntities = this.anchorEntities.filter((anchor) => anchor.el.el && anchor.el.el.isConnected);
+    if (this.video.paused) await this.video.play().catch(() => {});
+    await this._startAR();
+  },
+
+  unregisterAnchor: function(el) {
+    this.anchorEntities = this.anchorEntities.filter((anchor) => anchor.el !== el);
+  },
+
   pause: function(keepVideo=false) {
     if (!keepVideo) {
       this.video.pause();
@@ -209,7 +230,10 @@ AFRAME.registerSystem('mindar-image-system', {
     });
 
     this._resize();
-    window.addEventListener('resize', this._resize.bind(this));
+    if (!this._resizeHandler) {
+      this._resizeHandler = this._resize.bind(this);
+      window.addEventListener('resize', this._resizeHandler);
+    }
 
     let imageTargetDimensions;
     if (this.trackingMethod === 'whiteBorder') {
@@ -379,6 +403,11 @@ AFRAME.registerComponent('mindar-image-target', {
     root.matrix = this.invisibleMatrix;
   },
 
+  remove: function() {
+    const arSystem = this.el.sceneEl.systems['mindar-image-system'];
+    if (arSystem) arSystem.unregisterAnchor(this);
+  },
+
   setupMarker([markerWidth, markerHeight]) {
     const position = new AFRAME.THREE.Vector3();
     const quaternion = new AFRAME.THREE.Quaternion();
@@ -393,6 +422,7 @@ AFRAME.registerComponent('mindar-image-target', {
   },
 
   updateWorldMatrix(worldMatrix) {
+    if (this.postMatrix === null) return; // registered after the last start (targets being switched)
     this.el.emit("targetUpdate");
     if (!this.el.object3D.visible && worldMatrix !== null) {
       this.el.emit("targetFound");
