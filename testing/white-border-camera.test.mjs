@@ -25,7 +25,7 @@ try {
   process.exit(1);
 }
 
-const LINUX_CHROMIUM = '/opt/pw-browsers/chromium-1194/chrome-linux/chrome';
+const LINUX_CHROMIUM = '/opt/pw-browsers/chromium';
 const CHROMIUM = process.env.CHROMIUM_PATH ||
   (existsSync(LINUX_CHROMIUM) ? LINUX_CHROMIUM : chromium.executablePath());
 

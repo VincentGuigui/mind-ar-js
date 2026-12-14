@@ -316,7 +316,8 @@ class Controller {
 	}, 0);
 
 	// fast pass: while every wanted target is already tracked, only search the padded
-	// neighborhood of the previous frame's quads instead of the full frame; if the fast
+	// neighborhood of the previous frame's quads instead of the full frame, refining those
+	// quads directly (discovery only runs if one is not confirmed); if the fast
 	// pass comes back empty (fast motion), fall back to a full-frame scan right away so
 	// it costs one extra pass instead of a miss
 	let quadCandidates;
@@ -324,7 +325,7 @@ class Controller {
 	  .filter((s) => s.isTracking && s.lastCorners !== null)
 	  .map((s) => s.lastCorners);
 	if (nTracking >= this.maxTrack && trackedCorners.length > 0) {
-	  quadCandidates = await this.whiteBorderTracker.findQuadCandidatesAsync(input, this.whiteBorderTracker.roiAround(trackedCorners));
+	  quadCandidates = await this.whiteBorderTracker.findQuadCandidatesAsync(input, this.whiteBorderTracker.roiAround(trackedCorners), trackedCorners);
 	  if (quadCandidates.length === 0) {
 	    quadCandidates = await this.whiteBorderTracker.findQuadCandidatesAsync(input);
 	  }

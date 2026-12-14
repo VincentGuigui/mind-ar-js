@@ -274,25 +274,37 @@ Everything downstream (anchors, targetFound/targetLost, one-euro smoothing, warm
 tolerances) behaves exactly like the feature tracker. In `whiteBorder` mode no tfjs pipeline
 is created; detection runs in a few ms per frame.
 
-## How it works (src/image-target/white-border-tracker.js)
+## How it works (src/image-target/white-border-tracker.js + white-border-pixels.js)
 
 1. The camera frame is downscaled (largest side = `WORK_SIZE`).
-2. An **adaptive white mask** is built: a pixel is "white" if it is bright *relative to the
-   frame's brightest percentile* and near-grey. This is what makes the tracking tolerant to
-   camera feeds where white is never pure white (exposure, warm lighting, shadows).
-3. Connected white components are extracted; each quad-like component (convex hull ≈
-   quadrilateral) becomes a candidate. Corners are refined to sub-pixel accuracy by fitting
-   lines to the hull edges.
-4. For each candidate, the pose is estimated from the 4 corners (DLT homography +
+2. **White balance**: the illuminant is estimated from the brightest pixels (in a white-border
+   scene, mostly the border) and neutralized, so a border under tungsten/LED light still reads
+   as bright and near-grey.
+3. **Multi-level discovery**: connected "white" components are labelled at four levels relative
+   to the frame's bright percentile (near-pure white → loose → vignetting → half-shadow). A white
+   wall, hazy sky or a sheet of paper merges with the border at a loose level but not at the
+   near-pure one; a shadowed half-border drops out at a high level but not at a low one —
+   whichever level isolates the card yields a clean quad. Per level, components are ranked
+   ring-first (a card is a white ring around its content, a blank sheet or tile is solid).
+4. **Sub-pixel edge refinement**: across the middle 76% of each coarse edge, the brightness is
+   profiled and the 50% crossing between the border's white plateau and the outside level is
+   located (symmetric under blur, defocus and anti-aliasing). Each edge is fitted robustly
+   (trimmed line, plus a quadratic bow when the card is bent); corners are the intersections
+   of adjacent edges, which also recovers occluded (finger) and rounded corners.
+5. **Scoring/rejection**: the share of edge samples with real contrast (*support*) gates and
+   ranks candidates; a quad whose interior is uniformly white (blank sheet, tile, wall patch)
+   is rejected.
+6. For each candidate, the pose is estimated from the 4 corners (DLT homography +
    decomposition, same estimator as the feature tracker). A **ratio-quality metric** (the
    balance of the two rotation column norms of `K⁻¹H`, tilt-invariant) both resolves the
    90° corner-assignment ambiguity and rejects white regions whose aspect ratio doesn't
    match the declared target ratio.
-5. While tracking, the corner assignment is kept temporally consistent with the previous
-   frame, and the analysis runs as a **ROI fast pass**: only the padded neighborhood (+25%)
-   of the previous frame's quad is scanned (at up to `ROI_WORK_SIZE`), instead of the full
-   frame. If the fast pass loses the card (fast motion), the same frame immediately falls
-   back to a full-frame scan, so the cost is one extra pass rather than a tracking miss.
+7. While tracking, the corner assignment is kept temporally consistent with the previous
+   frame, and the analysis runs as a **ROI fast pass** on the padded neighborhood (+25%) of
+   the previous quad (at up to `ROI_WORK_SIZE`). The previous quad is refined directly (step 4)
+   and discovery is skipped when it is confirmed (strong support, small motion); otherwise the
+   ROI runs the full pipeline, and if that loses the card too (fast motion) the same frame
+   falls back to a full-frame scan, so the cost is one extra pass rather than a tracking miss.
 
 ## Content signature (optional false-positive / orientation guard)
 
@@ -319,24 +331,48 @@ bundle (`dist/mindar-white-border.prod.js`, no tfjs/three, ~2KB): load it and ca
 `window.MINDAR.WHITE_BORDER.computeSignatureFromImage(canvasOrImage, borderWidth)` on the flat
 target image — one canonical signature definition, no per-app duplication.
 
-## Tuning constants (top of white-border-tracker.js)
+## Tuning constants
+
+Top of `white-border-tracker.js`:
 
 | Constant | Default | Meaning |
 |---|---|---|
 | `WORK_SIZE` | 480 | full-frame analysis resolution (largest side); higher = more precision, more CPU |
-| `ROI_WORK_SIZE` | 320 | analysis resolution cap of the ROI tracking fast pass (the card fills most of the ROI, so this still samples the border denser than the full pass) |
-| `MIN_WHITE_LUMA` | 100 | absolute brightness floor for "white" (0-255) |
-| `WHITE_PERCENTILE` | 0.98 | reference percentile = "the whitest thing currently visible" |
-| `WHITE_RELATIVE` | 0.85 | white threshold = `max(MIN_WHITE_LUMA, percentile × WHITE_RELATIVE)`; raise (→0.9) if a bright background (hazy sky, sunlit walls) still pollutes the mask, lower (→0.7) if the border drops out under uneven lighting |
-| `MAX_CHROMA_RATIO` | 0.3 | a white pixel must be near-grey: `(max−min) ≤ ratio × brightness`; tolerates warm tints, rejects bright colors |
-| `MIN_COMPONENT_AREA_RATIO` | 0.01 | minimum white region size (fraction of the frame) |
+| `ROI_WORK_SIZE` | 320 | analysis resolution cap of the ROI tracking fast pass |
+| `MIN_NORM_RATIO_QUALITY` | 0.65 | pose-quality gate (1 = perfect ratio match); raise = stricter ratio matching |
+| `SIGNATURE_MAX_DISTANCE` | 35 | content-signature gate (mean abs channel difference) |
+
+Top of `white-border-pixels.js`:
+
+| Constant | Default | Meaning |
+|---|---|---|
+| `DISCOVERY_LEVELS` | 0.95/0.85/0.70/0.55 | white thresholds relative to the bright percentile (with a max chroma ratio each) |
+| `MIN_COMPONENT_PIXELS_RATIO` / `MIN_COMPONENT_AREA_RATIO` | 0.0015 / 0.008 | minimum white region size (pixels / hull area, fraction of the frame) |
 | `MIN_QUAD_FILL` | 0.85 | quad area / hull area: how quadrilateral a region must be |
-| `MIN_NORM_RATIO_QUALITY` | 0.65 | pose-quality gate (1 = perfect ratio match); raises = stricter ratio matching |
+| `MAX_CANDIDATES_PER_LEVEL` | 6 | components refined per level (ring-like and big first) |
+| `MIN_EDGE_CONTRAST` | 12 | minimum brightness step across an edge (also ≥ 6% of the white) |
+| `MIN_EDGE_SUPPORT` / `MIN_MEAN_SUPPORT` | 0.3 / 0.55 | edge evidence a candidate needs (per edge / mean) |
+| `MIN_CONTENT_FRACTION` | 0.1 | share of interior samples that must differ from the border white |
+| `MIN_HINT_SUPPORT` | 0.85 | edge support for the tracking shortcut to skip discovery |
 
 ## QA & tests
 
 - `node testing/white-border-tracker.test.mjs` — unit tests of the geometry/pose math on
   hand-built masks and projected quads.
+- `node testing/white-border-scenarios.test.mjs [--images]` — **use-case scenario suite**: ~40
+  rendered situations (`testing/white-border-scenarios.mjs`): hand-held with fingers over the
+  border, card on a white table / white tiles / a pinboard of A4 sheets / next to another card,
+  hazy sky, motion blur, defocus, far and thin borders, cropped card, cast and hard shadows,
+  glare, colour casts, low light, rounded/bent/steep cards, and negatives (white wall, tiles,
+  blank sheets, wrong card). Each scenario says whether it must track (with a px tolerance), be
+  safe (no wrong lock), be rejected, or is a documented limit. Also checks the tracking
+  shortcut (previous quad refined as a hint). `--images` writes overlays to `testing/.tmp/`;
+  `node testing/white-border-scenarios-sheet.mjs` builds a contact sheet.
+- `node testing/white-border-sweep.mjs [N] [--compare <pixels module>]` — **randomized sweep**:
+  N seeded random scenes (surface, lighting, auto-exposure, blur, occlusion, pose) plus
+  card-less scenes; reports detection rate, accuracy (≤2px), median/p90 error, wrong locks and
+  false positives, with and without content signature, optionally A/B against another version
+  of the pixel stage.
 - `node testing/white-border-accuracy.test.mjs` — **end-to-end accuracy**: renders synthetic
   camera frames (`testing/synthetic-frame.mjs`) with a white-bordered card at known 3D poses —
   sweeping position, rotation, tilt, distance, ratio, border tint, lighting, noise, content
@@ -380,21 +416,27 @@ target image — one canonical signature definition, no per-app duplication.
 ## Performance
 
 Measured with `testing/white-border-bench.mjs` (real Chromium, full pipeline: `drawImage` +
-`getImageData` + mask + components + quad + pose, 480×270 analysis, mean of 200 frames).
+`getImageData` + pixel stage + pose, 480×270 analysis, mean of 200 frames).
 CPU throttling approximates phone-class CPUs:
 
-| Scenario | full-frame detection | ROI tracking pass |
+| Scenario | full-frame detection (acquisition) | ROI tracking pass |
 |---|---|---|
-| desktop-class (1×) | 2.4–3.0 ms | 0.5–2.0 ms |
-| ~mid-range phone (4×) | 12–13 ms | 2.3–9.1 ms |
-| ~low-end phone (6×) | 15–19.5 ms | 3.1–15.4 ms |
+| desktop-class (1×) | 5–6 ms | 1.3–2.3 ms |
+| ~mid-range phone (4×) | 21–26 ms | 5–10 ms |
+| ~low-end phone (6×) | 32–39 ms | 8–14 ms |
 
-The per-frame budget at 30 fps is 33 ms. Acquisition (full-frame, only while the card is not
-yet found) fits the budget even at 6×; once tracking, the ROI fast pass typically costs a few
-ms, leaving most of the frame budget to rendering. The pass has no GPU/tfjs dependency, so it
-doesn't contend with three.js/A-Frame for the GPU; with `workerOffload: true` it doesn't even
-touch the main thread, and if a device still can't keep up, the runtime governor lowers the
-tracking rate gracefully (see options above) instead of janking.
+Corner error on these frames is 0.05–0.26 px (was 0.7–4.2 px with the former single-level
+hull-fit pipeline, which was about 2× cheaper at acquisition). The per-frame budget at 30 fps
+is 33 ms: acquisition (full-frame, only while the card is not yet found) fits it on mid-range
+phones; once tracking, the ROI pass costs a few ms, leaving most of the frame budget to
+rendering. The pass has no GPU/tfjs dependency, so it doesn't contend with three.js/A-Frame
+for the GPU; with `workerOffload: true` it doesn't even touch the main thread, and if a device
+still can't keep up, the runtime governor lowers the tracking rate gracefully (see options
+above) instead of janking.
+
+On the randomized sweep (300 scenes, auto-exposure), the multi-level pipeline detects 82% of
+the cards (accurate ≤2px: 65%, median error 0.4px) vs 66% (7%, median 33px) before, with
+false positives on card-less scenes down from 38% to 7% (0% with a content signature).
 
 ## Limitations
 
@@ -406,3 +448,6 @@ tracking rate gracefully (see options above) instead of janking.
   cards with similar ratios are indistinguishable (use `features` mode when identity matters).
 - The tracked contour is the **outer** edge of the white region; the declared ratio should be
   the ratio of that outer rectangle.
+- Known hard cases (see the `limit` scenarios): a card on plain white paper with no contact
+  shadow and no signature (the paper edge can win), and a deep hard shadow over ~half of the
+  border.

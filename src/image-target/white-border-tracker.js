@@ -1,7 +1,7 @@
 import {Matrix, inverse} from 'ml-matrix';
 import {Estimator} from './estimation/estimator.js';
 import {solveHomography} from './utils/homography.js';
-import {whiteMask, strictWhiteMask, quadComponents} from './white-border-pixels.js';
+import {detectQuads, whiteMask, quadComponents} from './white-border-pixels.js';
 import {computeSignature, signatureDistance} from './white-border-signature.js';
 
 // Alternative tracking system: instead of matching pre-compiled (.mind) image features,
@@ -106,22 +106,36 @@ class WhiteBorderTracker {
   // Passing an `roi` ({x, y, width, height} in input coords, from roiAround) restricts the
   // analysis to that neighborhood — the fast tracking pass: fewer pixels to read and scan,
   // and since the ROI is analyzed at up to WORK_SIZE too, precision even improves up close.
-  findQuadCandidates(input, roi = null) {
+  // `hints` (optional, with an roi): the quads tracked in the previous frame (input coords) —
+  // refined directly, discovery only runs when one of them is not confirmed.
+  findQuadCandidates(input, roi = null, hints = null) {
     const view = this._readAnalysisPixels(input, roi);
     if (view === null) return [];
-    const mask = whiteMask(view.data, view.dw, view.dh);
-    const strict = strictWhiteMask(view.data, view.dw, view.dh);
-    const quads = quadComponents(mask, view.dw, view.dh, strict);
-    return this._toInputCoords(quads, view);
+    return this._toInputCoords(this._detectPixels(view.data, view.dw, view.dh, this._toAnalysisCoords(hints, view)), view);
+  }
+
+  // the pixel stage on an analysis-resolution RGBA buffer (white balance, multi-level
+  // discovery, sub-pixel edge refinement — see white-border-pixels.js). Returns
+  // [{corners, support}] in analysis coords. Shared by findQuadCandidates and the tests
+  // (which feed rendered frames without a canvas).
+  _detectPixels(rgba, width, height, hints = null) {
+    return detectQuads(rgba, width, height, {hints});
+  }
+
+  // input-coords corner lists → analysis coords of `view` ([x, y] arrays), or null
+  _toAnalysisCoords(hints, {sx, sy, scale}) {
+    if (hints === null || hints.length === 0) return null;
+    return hints.map((corners) => corners.map((p) => [(p.x - sx) * scale, (p.y - sy) * scale]));
   }
 
   // same as findQuadCandidates but the pixel stage runs in the offload worker (when
   // enabled); the canvas readback stays on the main thread since the video element and
   // 2d context live there
-  async findQuadCandidatesAsync(input, roi = null) {
-    if (this.worker === null) return this.findQuadCandidates(input, roi);
+  async findQuadCandidatesAsync(input, roi = null, hints = null) {
+    if (this.worker === null) return this.findQuadCandidates(input, roi, hints);
     const view = this._readAnalysisPixels(input, roi);
     if (view === null) return [];
+    const analysisHints = this._toAnalysisCoords(hints, view);
     const quads = await new Promise((resolve) => {
       this.workerRequestId++;
       this.workerDetectDone = resolve;
@@ -130,11 +144,11 @@ class WhiteBorderTracker {
       if (this.targetSignatures !== null) {
         const copy = view.data.slice();
         this.worker.postMessage(
-          {type: 'detect', requestId: this.workerRequestId, buffer: copy.buffer, width: view.dw, height: view.dh},
+          {type: 'detect', requestId: this.workerRequestId, buffer: copy.buffer, width: view.dw, height: view.dh, hints: analysisHints},
           [copy.buffer]);
       } else {
         this.worker.postMessage(
-          {type: 'detect', requestId: this.workerRequestId, buffer: view.data.buffer, width: view.dw, height: view.dh},
+          {type: 'detect', requestId: this.workerRequestId, buffer: view.data.buffer, width: view.dw, height: view.dh, hints: analysisHints},
           [view.data.buffer]);
       }
     });
@@ -162,8 +176,15 @@ class WhiteBorderTracker {
     return view;
   }
 
-  _toInputCoords(quads, {sx, sy, scale}) {
-    return quads.map((quad) => quad.map((p) => ({x: sx + p.x / scale, y: sy + p.y / scale})));
+  // map candidates to input coords. Candidates are corner arrays; the pixel stage's edge
+  // support score (0..1) rides along as a `support` property of the array
+  _toInputCoords(candidates, {sx, sy, scale}) {
+    return candidates.map((candidate) => {
+      const corners = candidate.corners || candidate;
+      const mapped = corners.map((p) => ({x: sx + p.x / scale, y: sy + p.y / scale}));
+      mapped.support = candidate.support !== undefined ? candidate.support : 1;
+      return mapped;
+    });
   }
 
   // initial detection: among the candidate quads, find which one matches a (non-tracked)
@@ -175,6 +196,7 @@ class WhiteBorderTracker {
       for (const targetIndex of targetIndexes) {
         const candidate = this._bestOrientation(corners, targetIndex);
         if (candidate === null) continue; // no orientation passed the ratio gate
+        candidate.support = corners.support !== undefined ? corners.support : 1;
         if (best === null || this._preferOrientation(candidate, best)) {
           best = {targetIndex, ...candidate};
         }
@@ -192,13 +214,16 @@ class WhiteBorderTracker {
   }
 
   // prefer candidate `a` over the current best `b`: by lower signature distance when
-  // signatures are in play, otherwise by higher ratio-quality (upright as tiebreak)
+  // signatures are in play, otherwise by ratio-quality weighted by the pixel stage's edge
+  // support (a clean border beats a white blob of a similar shape), upright as tiebreak
   _preferOrientation(a, b) {
     if (a.sigDist !== null && b.sigDist !== null) return a.sigDist < b.sigDist;
     if (a.sigDist !== null) return true;  // a is validated by signature, b is not
     if (b.sigDist !== null) return false;
-    if (a.quality > b.quality + 1e-3) return true;
-    if (Math.abs(a.quality - b.quality) <= 1e-3) return a.upright > b.upright;
+    const sa = a.quality * (a.support !== undefined ? a.support : 1);
+    const sb = b.quality * (b.support !== undefined ? b.support : 1);
+    if (sa > sb + 1e-3) return true;
+    if (Math.abs(sa - sb) <= 1e-3) return a.upright > b.upright;
     return false;
   }
 

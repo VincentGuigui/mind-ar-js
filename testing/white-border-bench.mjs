@@ -17,7 +17,7 @@ import {fileURLToPath} from 'url';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const {chromium} = await import('playwright-core');
-const LINUX_CHROMIUM = '/opt/pw-browsers/chromium-1194/chrome-linux/chrome';
+const LINUX_CHROMIUM = '/opt/pw-browsers/chromium';
 const CHROMIUM = process.env.CHROMIUM_PATH ||
   (existsSync(LINUX_CHROMIUM) ? LINUX_CHROMIUM : chromium.executablePath());
 

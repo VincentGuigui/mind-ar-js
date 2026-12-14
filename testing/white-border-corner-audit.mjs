@@ -7,12 +7,12 @@
 //                                over the photo, showing threshold bleed/undershoot
 // Used to diagnose the quad-outside-the-card bias (background bleed at TR, outer-envelope offset).
 import {createServer} from 'http';import {readFile} from 'fs/promises';import {extname,join} from 'path';
-const ROOT='/home/user/mind-ar-js';const OUT='/tmp/claude-0/-home-user/8556d254-986b-5898-885a-7c76a94e7a5e/scratchpad';
+const ROOT=new URL('..',import.meta.url).pathname.replace(/\/$/,'');const OUT=process.env.OUT||(ROOT+'/testing/.tmp');
 const {chromium}=await import('playwright-core');
 const MIME={'.html':'text/html','.js':'application/javascript','.jpg':'image/jpeg'};
 const srv=createServer(async(q,r)=>{try{const d=await readFile(join(ROOT,q.url.split('?')[0]));r.writeHead(200,{'Content-Type':MIME[extname(q.url)]||'application/octet-stream'});r.end(d);}catch(e){r.writeHead(404);r.end();}});
 await new Promise(r=>srv.listen(8143,r));
-const b=await chromium.launch({executablePath:'/opt/pw-browsers/chromium-1194/chrome-linux/chrome',headless:true});
+const b=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||'/opt/pw-browsers/chromium',headless:true});
 const p=await b.newPage();p.on('pageerror',e=>console.log('ERR',e.message));
 await p.goto('http://localhost:8143/testing/white-border-corner-audit.html');
 await p.waitForFunction('window.__ready===true',null,{timeout:15000});

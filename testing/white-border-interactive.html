@@ -281,10 +281,13 @@
         fullResult = tracker.matchQuad(cands, [0]);
       });
       let roiResult = null;
+      // the tracking pass as the controller runs it: ROI around the previous frame's quad,
+      // which is also the refinement hint — offset by a few px to stand for inter-frame motion
+      const previous = fullResult && fullResult.corners.map((c) => ({x: c.x + 4, y: c.y - 3}));
       const roi = fullResult && time(() => {
-        const r = tracker.roiAround([fullResult.corners]);
-        const cands = tracker.findQuadCandidates(frameCanvas, r);
-        roiResult = tracker.trackQuad(cands, 0, fullResult.corners);
+        const r = tracker.roiAround([previous]);
+        const cands = tracker.findQuadCandidates(frameCanvas, r, [previous]);
+        roiResult = tracker.trackQuad(cands, 0, previous);
       });
       // accuracy of each pass vs the synthetic ground truth (mean corner distance, px)
       const gtErr = (corners) => corners === null ? null :
