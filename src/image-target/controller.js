@@ -9,6 +9,8 @@ import {InputLoader} from './input-loader.js';
 import {WhiteBorderTracker} from './white-border-tracker.js';
 import WhiteBorderTrackerWorker from './white-border-tracker.worker.js?worker&inline';
 import {FpsGovernor} from './fps-governor.js';
+import {QrCodeScanner} from './qr-code-scanner.js';
+import QrCodeWorker from './qr-code.worker.js?worker&inline';
 import {OneEuroFilter} from '../libs/one-euro-filter.js';
 
 const DEFAULT_FILTER_CUTOFF = 0.001; // 1Hz. time period in milliseconds
@@ -30,7 +32,10 @@ class Controller {
       simThreshold = -1,
       trackingMethod = TRACKING_METHOD_FEATURES,
       maxFps = -1,
-      workerOffload = false
+      workerOffload = false,
+      qrCodeDetection = false,
+      qrCodeInterval = -1,
+      qrCodeCooldown = -1
   }) {
 
     this.inputWidth = inputWidth;
@@ -43,6 +48,15 @@ class Controller {
     this.maxFps = (maxFps === null || maxFps <= 0)? DEFAULT_WHITE_BORDER_MAX_FPS: maxFps;
     this.workerOffload = workerOffload;
     this.fpsGovernor = null; // created per processVideo run (whiteBorder mode)
+    // optional QR code detection (any tracking method): every qrCodeInterval ms (default 2s) the
+    // camera frame is scanned; a decoded code is reported once as
+    // onUpdate({type: 'qrCodeDetected', data}) and scanning pauses for qrCodeCooldown ms (10s)
+    this.qrCodeScanner = !qrCodeDetection? null: new QrCodeScanner({
+      interval: qrCodeInterval > 0? qrCodeInterval: undefined,
+      cooldown: qrCodeCooldown >= 0? qrCodeCooldown: undefined,
+      createWorker: () => new QrCodeWorker(),
+      onDetect: (data) => { this.onUpdate && this.onUpdate({type: 'qrCodeDetected', data}); },
+    });
     this.filterMinCF = filterMinCF === null? DEFAULT_FILTER_CUTOFF: filterMinCF;
     this.filterBeta = filterBeta === null? DEFAULT_FILTER_BETA: filterBeta;
     this.warmupTolerance = warmupTolerance === null? DEFAULT_WARMUP_TOLERANCE: warmupTolerance;
@@ -161,6 +175,9 @@ class Controller {
 
   dispose() {
     this.stopProcessVideo();
+    if (this.qrCodeScanner !== null) {
+      this.qrCodeScanner.dispose();
+    }
     if (this.whiteBorderTracker !== null) {
       this.whiteBorderTracker.dispose();
     }
@@ -235,6 +252,10 @@ class Controller {
 	filter: new OneEuroFilter({minCutOff: this.filterMinCF, beta: this.filterBeta})
       });
       //console.log("filterMinCF", this.filterMinCF, this.filterBeta);
+    }
+
+    if (this.qrCodeScanner !== null) {
+      this.qrCodeScanner.start(input);
     }
 
     if (this.trackingMethod === TRACKING_METHOD_WHITE_BORDER) {
@@ -444,6 +465,9 @@ class Controller {
 
   stopProcessVideo() {
     this.processingVideo = false;
+    if (this.qrCodeScanner !== null) {
+      this.qrCodeScanner.stop();
+    }
   }
 
   async detect(input) {

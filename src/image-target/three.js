@@ -15,7 +15,8 @@ export class MindARThree {
     container, imageTargetSrc, maxTrack, uiLoading = "yes", uiScanning = "yes", uiError = "yes",
     filterMinCF = null, filterBeta = null, warmupTolerance = null, missTolerance = null,
     userDeviceId = null, environmentDeviceId = null, frameDetection = {top: 0, right: 0, bottom: 0, left: 0},
-    trackingMethod = 'features', targetRatios = [], maxFps = -1, workerOffload = false, borderWidth, targetSignatures = null
+    trackingMethod = 'features', targetRatios = [], maxFps = -1, workerOffload = false, borderWidth, targetSignatures = null,
+    qrCodeDetection = false, qrCodeInterval = -1, qrCodeCooldown = -1, onQrCodeDetected = null
   }) {
     this.container = container;
     this.imageTargetSrc = imageTargetSrc;
@@ -27,6 +28,10 @@ export class MindARThree {
     this.workerOffload = workerOffload;
     this.borderWidth = borderWidth;
     this.targetSignatures = targetSignatures;
+    this.qrCodeDetection = qrCodeDetection;
+    this.qrCodeInterval = qrCodeInterval;
+    this.qrCodeCooldown = qrCodeCooldown;
+    this.onQrCodeDetected = onQrCodeDetected; // (text) => {}: called once per detected QR code
     this.filterMinCF = filterMinCF;
     this.filterBeta = filterBeta;
     this.warmupTolerance = warmupTolerance;
@@ -163,7 +168,13 @@ export class MindARThree {
         trackingMethod: this.trackingMethod,
         maxFps: this.maxFps,
         workerOffload: this.workerOffload,
+        qrCodeDetection: this.qrCodeDetection,
+        qrCodeInterval: this.qrCodeInterval,
+        qrCodeCooldown: this.qrCodeCooldown,
         onUpdate: (data) => {
+          if (data.type === 'qrCodeDetected') {
+            if (this.onQrCodeDetected) this.onQrCodeDetected(data.data);
+          }
           if (data.type === 'updateMatrix') {
             const { targetIndex, worldMatrix } = data;
 

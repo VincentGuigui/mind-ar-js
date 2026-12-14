@@ -15,7 +15,8 @@ AFRAME.registerSystem('mindar-image-system', {
 
     setup: function ({ imageTargetSrc, maxTrack, showStats, uiLoading, uiScanning, uiError,
         missTolerance, warmupTolerance, filterMinCF, filterBeta, frameDetection, simThreshold,
-        trackingMethod, targetRatios, maxFps, workerOffload, borderWidth, targetSignatures }) {
+        trackingMethod, targetRatios, maxFps, workerOffload, borderWidth, targetSignatures,
+        qrCodeDetection, qrCodeInterval, qrCodeCooldown }) {
     this.imageTargetSrc = imageTargetSrc;
     this.maxTrack = maxTrack;
     this.frameDetection = frameDetection;
@@ -26,6 +27,9 @@ AFRAME.registerSystem('mindar-image-system', {
     this.workerOffload = workerOffload;
     this.borderWidth = borderWidth;
     this.targetSignatures = targetSignatures;
+    this.qrCodeDetection = qrCodeDetection;
+    this.qrCodeInterval = qrCodeInterval;
+    this.qrCodeCooldown = qrCodeCooldown;
     this.filterMinCF = filterMinCF;
     this.filterBeta = filterBeta;
     this.missTolerance = missTolerance;
@@ -168,6 +172,9 @@ AFRAME.registerSystem('mindar-image-system', {
       trackingMethod: this.trackingMethod,
       maxFps: this.maxFps,
       workerOffload: this.workerOffload,
+      qrCodeDetection: this.qrCodeDetection,
+      qrCodeInterval: this.qrCodeInterval,
+      qrCodeCooldown: this.qrCodeCooldown,
       filterMinCF: this.filterMinCF,
       filterBeta: this.filterBeta,
       missTolerance: this.missTolerance,
@@ -175,6 +182,10 @@ AFRAME.registerSystem('mindar-image-system', {
       onUpdate: (data) => {
   if (data.type === 'processDone') {
 	  if (this.mainStats) this.mainStats.update();
+	}
+	else if (data.type === 'qrCodeDetected') {
+	  // emitted once per detection (then a cooldown): event.detail.data = decoded text
+	  this.el.emit("qrCodeDetected", {data: data.data});
 	}
 	else if (data.type === 'updateMatrix') {
 	  const {targetIndex, worldMatrix} = data;
@@ -294,6 +305,9 @@ AFRAME.registerComponent('mindar-image', {
     workerOffload: {type: 'boolean', default: false}, // whiteBorder only: run the pixel stage in a worker (keeps the render thread free)
     borderWidth: {type: 'number', default: -1}, // whiteBorder only: white-frame thickness as a fraction of the card side (<=0 = default)
     targetSignatures: {type: 'string', default: ''}, // whiteBorder only: JSON array of 27-number content signatures, one per target
+    qrCodeDetection: {type: 'boolean', default: false}, // scan the camera frame for QR codes; emits 'qrCodeDetected' {data} once per code
+    qrCodeInterval: {type: 'number', default: 2000}, // ms between two QR scans
+    qrCodeCooldown: {type: 'number', default: 10000}, // ms without QR scanning after a detection
     filterMinCF: {type: 'number', default: -1},
     filterBeta: {type: 'number', default: -1},
     missTolerance: {type: 'int', default: -1},
@@ -319,6 +333,9 @@ AFRAME.registerComponent('mindar-image', {
       workerOffload: this.data.workerOffload,
       borderWidth: this.data.borderWidth,
       targetSignatures: this.data.targetSignatures,
+      qrCodeDetection: this.data.qrCodeDetection,
+      qrCodeInterval: this.data.qrCodeInterval,
+      qrCodeCooldown: this.data.qrCodeCooldown,
       filterMinCF: this.data.filterMinCF === -1? null: this.data.filterMinCF,
       filterBeta: this.data.filterBeta === -1? null: this.data.filterBeta,
       missTolerance: this.data.missTolerance === -1? null: this.data.missTolerance,

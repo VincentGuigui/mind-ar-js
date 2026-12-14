@@ -223,6 +223,39 @@ The computer vision idea is borrowed from artoolkit (i.e. https://github.com/art
 Face Tracking is based on mediapipe face mesh model (i.e. https://google.github.io/mediapipe/solutions/face_mesh.html)
 
 
+# QR code detection (fork feature, optional)
+
+Independently of the tracking method (`features` or `whiteBorder`), the camera frame can be
+scanned for QR codes — e.g. to let a printed QR code switch the experience to another one.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `qrCodeDetection` | false | enable the scan |
+| `qrCodeInterval` | 2000 | ms between two scans |
+| `qrCodeCooldown` | 10000 | ms without scanning after a detection |
+
+A decoded code is reported **once**, then scanning pauses for the cooldown (a code held in
+view is not reported again and again), then resumes at the interval.
+
+```html
+<a-scene mindar-image="trackingMethod: whiteBorder; targetRatios: 0.7; qrCodeDetection: true; qrCodeInterval: 2000; qrCodeCooldown: 10000">
+<script>
+  document.querySelector('a-scene').addEventListener('qrCodeDetected', (e) => console.log(e.detail.data));
+</script>
+```
+
+```js
+new MindARThree({container, ..., qrCodeDetection: true, onQrCodeDetected: (text) => {}});
+new Controller({..., qrCodeDetection: true, onUpdate: (d) => { if (d.type === 'qrCodeDetected') use(d.data); }});
+```
+
+Decoding uses the native `BarcodeDetector` when the browser supports QR codes with it (Chrome
+on Android/macOS: fast, full camera resolution); otherwise [jsQR](https://github.com/cozmo/jsQR)
+runs in an inline worker on a ≤960px copy of the frame, so a scan never blocks tracking or
+rendering (`src/image-target/qr-code-scanner.js`, `qr-code.worker.js`). Tests:
+`node testing/qr-code.test.mjs` (schedule, scanner loop, jsQR on rotated/sheared/dim/noisy
+frames, and the Controller end to end in headless Chromium via `testing/qr-code.html`).
+
 # White-border tracking (fork feature)
 
 This fork adds an alternative, compilation-free tracking method: instead of matching

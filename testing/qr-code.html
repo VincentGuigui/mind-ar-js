@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html>
+<!--
+  Harness for the optional QR code detection of the Controller (qrCodeDetection), end to end:
+  a white-border card scene with a QR code is painted to a canvas, canvas.captureStream() acts
+  as the camera. Driven headlessly by qr-code.test.mjs via the window.__ hooks:
+      __ready                         true once loaded
+      __setQr({size, data} | null)    QR modules to paint next to the card (null = none)
+      __start({qrCodeDetection, qrCodeInterval, qrCodeCooldown, trackingMethod})
+      __stats()                       {detections: [{t, data}], elapsedMs}
+      __stop()
+-->
+<head><meta charset="utf-8" /><title>QR code detection harness</title></head>
+<body>
+  <canvas id="scene" width="640" height="360"></canvas>
+  <script type="module">
+    import {Controller} from '../dist/mindar-image.prod.js';
+    import {renderFrame} from './synthetic-frame.mjs';
+
+    const W = 640, H = 360;
+    const canvas = document.getElementById('scene');
+    const ctx = canvas.getContext('2d');
+    let qr = null;
+    let frameIndex = 0;
+    const paint = () => {
+      const frame = renderFrame({width: W, height: H, rotZ: 10, tiltX: 10, noise: 5, offsetX: -60, seed: 3000 + (frameIndex++ % 10)});
+      ctx.putImageData(new ImageData(frame.rgba, W, H), 0, 0);
+      if (qr !== null) {
+        // printed QR code on the right of the card: white quiet zone + dark modules, slightly rotated
+        const module = 4, quiet = 4, side = (qr.size + 2 * quiet) * module;
+        ctx.save();
+        ctx.translate(500, 180);
+        ctx.rotate(0.15);
+        ctx.fillStyle = '#f2f2f2';
+        ctx.fillRect(-side / 2, -side / 2, side, side);
+        ctx.fillStyle = '#202020';
+        for (let y = 0; y < qr.size; y++) {
+          for (let x = 0; x < qr.size; x++) {
+            if (qr.data[y * qr.size + x]) ctx.fillRect(-side / 2 + (x + quiet) * module, -side / 2 + (y + quiet) * module, module, module);
+          }
+        }
+        ctx.restore();
+      }
+      requestAnimationFrame(paint);
+    };
+    paint();
+
+    let controller = null, video = null, stats = null;
+    window.__setQr = (q) => { qr = q; return true; };
+    window.__start = async (options = {}) => {
+      video = document.createElement('video');
+      video.muted = true;
+      video.srcObject = canvas.captureStream(30);
+      await video.play();
+      video.setAttribute('width', W);
+      video.setAttribute('height', H);
+      stats = {detections: [], start: performance.now()};
+      controller = new Controller({
+        inputWidth: W, inputHeight: H, trackingMethod: options.trackingMethod || 'whiteBorder', ...options,
+        onUpdate: (data) => {
+          if (data.type === 'qrCodeDetected') stats.detections.push({t: performance.now() - stats.start, data: data.data});
+        },
+      });
+      controller.addWhiteBorderTargets([0.7]);
+      controller.processVideo(video);
+      return true;
+    };
+    window.__stats = () => ({detections: stats.detections, elapsedMs: performance.now() - stats.start});
+    window.__stop = () => {
+      controller.stopProcessVideo();
+      controller.dispose();
+      video.srcObject.getTracks().forEach((t) => t.stop());
+      controller = null;
+      return true;
+    };
+    window.__ready = true;
+  </script>
+</body>
+</html>
